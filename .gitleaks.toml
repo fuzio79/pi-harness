@@ -1,0 +1,44 @@
+# gitleaks configuration for the PUBLIC SNAPSHOT scan.
+#
+# TWO JOBS, AND THE FIRST ONE MATTERS MORE THAN THE SECOND.
+#
+# 1. KEEP THE DEFAULT RULESET.
+#    `[extend] useDefault = true` is REQUIRED and is not boilerplate. Passing
+#    `--config` at all REPLACES gitleaks' entire built-in rule set - it does not
+#    merge. A config file containing only an `[allowlist]` therefore runs the scan
+#    with ZERO RULES and reports "no leaks found" on a tree full of keys.
+#
+#    MEASURED, and it would have shipped: on a copy of this snapshot with a
+#    40-char API key, a ghp_ GitHub token and a Slack bot token planted in
+#    gateway/leaked.py and README.md, the scan reported "no leaks found" and exit
+#    0. With the `[extend]` line added and nothing else changed, the same tree
+#    reported 3 findings (slack-bot-token, generic-api-key, github-pat).
+#
+#    This is the exact failure mode a secret gate must never have - a green tick
+#    produced by its own configuration - so the line is asserted by a test.
+#
+# 2. EXCUSE THE TEST CANARIES, NARROWLY.
+#    The suite deliberately contains credential-SHAPED strings, because several
+#    tests exist to prove a secret cannot reach a log line, an exception message
+#    or the database. On the real snapshot those produce exactly ONE finding -
+#    canary-key-0123456789abcdef in gateway/tests/test_auth.py - which otherwise
+#    blocks every publish forever.
+#
+#    `stopwords` (not `regexes`, not `paths`) is the mechanism that fails SAFE: it
+#    deletes a finding only when the SECRET contains the marker. Every canary is
+#    spelled with an unmistakable one (canary / CANARY / XYZZY), so a real
+#    credential cannot collide with it. Top-level `paths` and `regexes` were both
+#    tried first and both went further than intended; see the test for the
+#    negative control that pins this down.
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Canary markers only: a finding is dropped only if the SECRET contains one."
+stopwords = [
+  "canary",
+  "CANARY",
+  "XYZZY",
+  "should-not-persist",
+]

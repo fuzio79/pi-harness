@@ -1,0 +1,367 @@
+# compose.yaml — LOCAL DEV ONLY (PLAN.md, Phase C). SECURITY-CRITICAL.
+#
+# WHAT THIS FILE IS
+#   The local topology and its safety properties, reviewable as a diff, so they
+#   are agreed BEFORE anything runs. It is NOT a deploy file: deploy.yml and
+#   scripts/deploy.sh are Phase D/E and do not exist yet.
+#   Everything here is asserted by gateway/tests/test_compose.py.
+# ============================================================================
+# READ THIS BEFORE TRYING `docker compose up`
+# ============================================================================
+#   ALL THREE ORIGINAL BLOCKERS ARE NOW CLOSED ON THE ARTEFACTS, and this block
+#   says so instead of deleting the warning.
+#
+#   THE CLAIM USED TO BE TWO CLAIMS. BOTH ARE NOW CLOSED:
+#     * the STRUCTURE runs - `compose up` creates, asserts and destroys it on
+#       every push (runs 572, 578, 579);
+#     * THIS FILE VERBATIM HAS NOW BEEN RUN, and ITS OWN NAMES HAVE NOW BEEN
+#       CREATED - compose-verbatim run 992, `90640a2`. It printed
+#       `compose up exited 0 on the REAL file - production names exist`,
+#       `ALL REAL-name assertions PASSED` and
+#       `teardown VERIFIED: no pi-harness object of any kind remains on the host`.
+#   See FACTS F-130.
+#
+#   KEEP THE EARLIER DISTINCTION IN MIND, because it is what made this provable:
+#   every other run uses a DERIVED copy (ci/compose_up_scratch.py) with the
+#   project, network and volume names rewritten, so a green `compose-up-smoke`
+#   does NOT prove the real names. Only compose-verbatim does, and it is manual
+#   dispatch precisely because it creates real production-named volumes.
+
+#   Closed, and by what:
+#     1. gateway/Dockerfile did not exist            -> exists, built since run 504
+#     2. pi-socket-proxy and pi-llm-proxy were absent
+#        -> both have Dockerfiles and green CI build jobs (run 550, jobs 995/997)
+#     3. PI_HARNESS_DOCKER_SOCKET was not set        -> set below to the PROXY path
+#     4. /var/lib/pi-harness had no volume           -> pi-harness-db added below
+#
+#   The claim that remains TRUE and is the point of this block:
+#     No container defined here has ever been created. The images build; the
+#     TOPOLOGY is unexercised. First `up` is the first execution of this file.
+#
+#   AND THE PARSE, which is a separate and weaker claim:
+#     These tests have no Docker CLI (F-55), so they validate the YAML and its
+#     SHAPE with a parser - weaker than compose itself. That gap is now covered
+#     by the `compose-config` CI job, which runs `docker compose config` in a
+#     runner image that HAS the CLI and asserts the RENDERED properties, with two
+#     negative controls. It still does not create anything: a parsed file is not
+#     a started one, and this block keeps saying so.
+#
+#   FIFTH BLOCKER, found while drafting and NOT solved by the code:
+#     The socket volume pi-harness-sockets is root-owned on creation. The proxy
+#     runs as uid 1000 and must CREATE docker.sock in it. The image therefore
+#     ships /run/pi-harness owned 1000:1000 and relies on Docker copy-up for an
+#     EMPTY named volume (D-29). That mechanism is asserted in build-proxy-image
+#     because it cannot be run where these tests run. A volume left over from an
+#     older revision keeps its old ownership and needs `down -v` once.
+#
+# DELIBERATE PROPERTIES (asserted by gateway/tests/test_compose.py)
+#   Each is one line from being silently weakened, and a diff does not reliably
+#   show a removed cap_drop or an added interface:
+#   - no managed label on anything. That label is what the docker-exec service
+#     authorises on (F-04); a container carrying it accepts arbitrary argv as
+#     any user (D-07).
+#   - the real Docker socket appears exactly ONCE, on pi-socket-proxy, read-only.
+#     The gateway reaches Docker through the proxy socket and never the daemon
+#     (D-08). Asserting it appears NOWHERE would be wrong; asserting it appears
+#     once, and where, is the property.
+#   - no secret VALUES. Every credential is an env reference (${VAR:?}) or a
+#     FILE PATH into a named volume. Neither is a value.
+#   - published ports bind the host LAN IP, never all interfaces (D-15).
+#   - the task network is internal: true, so a task has no route off-host.
+#   - all capabilities dropped, no-new-privileges, read-only root FS.
+#   - pi-llm-proxy publishes NO port (D-28): see its stanza for the reasoning.
+
+name: pi-harness
+
+services:
+  # ── the gateway ──────────────────────────────────────────────────────────
+  gateway:
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+    # amd64 ONLY (D-32). Every base is pinned to its amd64 child digest, and a host
+    # on another architecture would need a different image than the one pinned - or
+    # fail. Declaring it makes that a startup error rather than a silent
+    # substitution.
+    platform: linux/amd64
+    image: pi-harness-gateway:dev
+    restart: "no"
+
+    # D-15: bind a SPECIFIC host address, not all interfaces. OWUI reaches
+    # services by host IP (F-14), so a published port is required; binding one
+    # address keeps 8095 off every other interface. A wrong address FAILS the
+    # bind, which is the intended fail-closed behaviour.
+    #
+    # NO PRIVATE ADDRESS IN THE PUBLIC SNAPSHOT. This defaulted to a concrete
+    # LAN IP, which meant the curated public release either shipped that
+    # address or could not be published at all. The default is now LOOPBACK:
+    # correct on every machine, and it exposes nothing. A real deployment MUST
+    # set PI_HARNESS_BIND_IP to the host address its consumers reach.
+    ports:
+      - "${PI_HARNESS_BIND_IP:-127.0.0.1}:8095:8095"
+
+    # Names only, never values. ${VAR:?message} makes compose REFUSE to start
+    # when the variable is unset - better a loud failure here than an empty API
+    # key that auth.verify() turns into a 503 nobody notices.
+    environment:
+      PI_HARNESS_API_KEY: ${PI_HARNESS_API_KEY:?set PI_HARNESS_API_KEY (>=16 chars)}
+      PI_HARNESS_IMAGE: ${PI_HARNESS_IMAGE:?set PI_HARNESS_IMAGE to an immutable task image ref}
+      PI_HARNESS_WORKSPACE_ROOT: /var/lib/pi-harness/workspaces
+      # THE TASK NETWORK NAME, given to the gateway as CONFIG. It defaulted to a
+      # hardcoded string in TaskSpec that NOTHING could override, so in any
+      # deployment where compose scopes the network (the e2e job derives
+      # pi-harness-e2e-<sha>_tasks) every task died at start() with
+      # network pi-harness_tasks not found - F-105, run 683.
+      #
+      # The default below matches the network declared at the bottom of this
+      # file. ci/test_task_network.py asserts the two agree, so a rename has to
+      # move BOTH - which is the point: they are the same fact stated twice and
+      # nothing else would notice them diverging.
+      PI_HARNESS_TASK_NETWORK: ${PI_HARNESS_TASK_NETWORK:-pi-harness_tasks}
+      PI_HARNESS_TASK_DEADLINE_S: "600"
+      # D-08: the socket-PROXY path, NEVER /var/run/docker.sock. runtime.require()
+      # refuses a blank value and docker_client connects here. The real socket is
+      # mounted only into pi-socket-proxy; this container cannot see it.
+      PI_HARNESS_DOCKER_SOCKET: /run/pi-harness/docker.sock
+      # FINDING 2: the gateway must REGISTER each minted per-task token with the
+      # LLM proxy, and that endpoint is admin-authenticated. A PATH, never a
+      # value (D-19). The file lives in its OWN volume so the gateway never sees
+      # pi-harness-llmkeys, which also holds the real provider key.
+      PI_LLM_PROXY_ADMIN_KEY_FILE: /run/secrets/proxy_admin_key
+      # Named so the value matches the pi-harness-db volume mount below. The
+      # image already defaults here; stated explicitly because blocker 4 was
+      # exactly the gap between the default and the mounted path.
+      PI_HARNESS_DB_PATH: /var/lib/pi-harness/db/tasks.db
+      # THE LISTENER ADDRESS INSIDE THE CONTAINER - a SEPARATE fact from the
+      # host side of `ports:` above, and the first real deploy (run 1006) proved
+      # they had diverged. gateway/Dockerfile:280 bakes ENV
+      # PI_HARNESS_BIND_IP=127.0.0.1, so runtime.py bound 127.0.0.1:8095 INSIDE
+      # the container (/proc/net/tcp: 0100007F:1F9F). The published port was
+      # correct, so docker-proxy accepted on the published host address and forwarded to
+      # the container IP, where nothing listened -> Connection refused for every
+      # consumer, while healthcheck.py still said `healthy` by using loopback.
+      #
+      # 0.0.0.0 HERE IS REQUIRED AND IS NOT A D-15 VIOLATION. D-15 forbids a
+      # WILDCARD HOST BIND, which is the `ports:` side and is still the LAN IP;
+      # inside the container there is nothing to expose beyond the one published
+      # port. No other container can reach this one - pi-harness_tasks is
+      # internal and holds only tasks plus the LLM proxy.
+      PI_HARNESS_BIND_IP: ${PI_HARNESS_CONTAINER_BIND_IP:-0.0.0.0}
+
+    volumes:
+      # No host path is committed here. The gateway gets exactly the directories
+      # it owns: template.WORKSPACE_ROOT, diff.REPO_CACHE_ROOT, the SQLite store,
+      # and the proxy socket DIRECTORY (not the Docker socket).
+      # ── FINDING 1: A SAME-PATH HOST BIND, NOT A NAMED VOLUME ──────────────
+      # The workspace directory is handed to the task container as a Docker
+      # BIND SOURCE, and a bind source is resolved on the HOST. When this was a
+      # named volume, the gateway saw /var/lib/pi-harness/workspaces inside its
+      # own mount namespace while the daemon looked for that same string on the
+      # host, where it did not exist - so a task would mount an EMPTY directory
+      # and Pi would edit nothing. The two sides must name the SAME bytes, and a
+      # same-path host bind is the only shape that guarantees it without adding
+      # GET /volumes (absent from the socket-proxy allowlist by design) or
+      # PUT /archive (also absent).
+      #
+      # STATED COST, and it is the D-29 cost: a BIND mount never gets copy-up
+      # from the image, so this directory is NOT created 1000:1000 by Docker.
+      # A missing bind source is created root:root 0755, and uid 1000 then
+      # cannot create a task directory in it. The operator must pre-create it:
+      #     install -d -o 1000 -g 1000 -m 0755 /var/lib/pi-harness/workspaces
+      # scripts/preflight.sh (Phase D/E) is where that check belongs; until it
+      # exists this requirement is documented here and asserted in the smoke job.
+      - /var/lib/pi-harness/workspaces:/var/lib/pi-harness/workspaces
+      - pi-harness-repos:/var/lib/pi-harness/repos
+      - pi-harness-db:/var/lib/pi-harness/db
+      - pi-harness-sockets:/run/pi-harness
+      # The admin key, alone. Read-only: the gateway reads it once at start.
+      - pi-harness-proxy-adminkey:/run/secrets:ro
+
+    networks:
+      - internal
+
+    # ── hardening ──────────────────────────────────────────────────────────
+    read_only: true
+    tmpfs:
+      # The app needs a writable /tmp; nothing needs a writable root FS.
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    privileged: false
+    # NO group_add here, deliberately. gid 984 is for the process that READS the
+    # real Docker socket, which is the proxy. This container only needs to open
+    # a socket file it shares an owner with (D-27), so adding 984 would grant it
+    # a group it has no use for.
+
+    labels: {}
+    # Deliberately EMPTY and deliberately present. Adding a managed key here
+    # would hand this container to the existing docker-exec service (F-04),
+    # which accepts arbitrary argv as any user. A test asserts its absence.
+
+  # ── the socket proxy (D-08) ──────────────────────────────────────────────
+  # The ONLY place the real Docker socket appears in this file, and read-only.
+  pi-socket-proxy:
+    build:
+      context: ./proxy
+      dockerfile: Dockerfile
+    # amd64 ONLY (D-32). Every base is pinned to its amd64 child digest, and a host
+    # on another architecture would need a different image than the one pinned - or
+    # fail. Declaring it makes that a startup error rather than a silent
+    # substitution.
+    platform: linux/amd64
+    image: pi-harness-proxy:dev
+    restart: "no"
+
+    # Distroless: no shell, no package manager. uid 1000 per D-27 so the socket
+    # it creates is owned by the same uid the gateway runs as; mode stays 0660.
+    user: "1000:1000"
+
+    volumes:
+      # THE ONLY occurrence of the real Docker socket. Read-only: the proxy is an
+      # HTTP boundary and never needs to write to the socket inode.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # The directory the proxy CREATES its own socket in, shared with the
+      # gateway. This is a directory, not the Docker socket - D-08 is intact.
+      - pi-harness-sockets:/run/pi-harness
+
+    # gid 984 is the group of /var/run/docker.sock (gid=984 mode=660), so this
+    # process can CONNECT to it. NUMERIC on purpose: --group-add docker needs
+    # /etc/group and distroless has none.
+    #
+    # SECURITY: gid 984 grants the whole Docker API, unscoped by the endpoint
+    # allowlist. The proxy IS the allowlist. This belongs in review beside the
+    # endpoint table, not in a permissions tidy-up.
+    group_add: ["984"]
+
+    networks:
+      # internal: the gateway reaches it. tasks: the proxy is the one peer a task
+      # container can reach, which is the shape A-8 will assert.
+      - internal
+      - tasks
+
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    privileged: false
+    labels: {}
+
+  # ── the LLM proxy (D-06) ─────────────────────────────────────────────────
+  # Keeps the real provider key OUT of the task container. Holds it itself.
+  pi-llm-proxy:
+    build:
+      context: ./llmproxy
+      dockerfile: Dockerfile
+    # amd64 ONLY (D-32). Every base is pinned to its amd64 child digest, and a host
+    # on another architecture would need a different image than the one pinned - or
+    # fail. Declaring it makes that a startup error rather than a silent
+    # substitution.
+    platform: linux/amd64
+    image: pi-llm-proxy:dev
+    restart: "no"
+
+    # ── NO PUBLISHED PORT (D-28), and this departs from D-15 on purpose ─────
+    # D-15 says 8096 binds the host LAN IP. Publishing this port would also make
+    # a container holding the real provider key reachable from the LAN, and
+    # NOTHING on the LAN needs it: its only consumer is a task container, which
+    # reaches it over pi-harness_tasks by service name. `expose` documents the
+    # port without publishing it. If a real consumer ever appears, revisit D-28
+    # rather than adding a port here quietly.
+    expose:
+      - "8096"
+
+    environment:
+      # ── THE BIND ADDRESS IS NOT THE CODE DEFAULT, ON PURPOSE (D-28) ───────
+      # llmproxy/__main__.py defaults to 127.0.0.1 and a test pins that. A
+      # loopback-bound listener is NOT reachable at the container address:
+      # measured in the companion container, 127.0.0.1 accepted a connection
+      # and the container IP refused it. Since a task container must reach this
+      # port, it has to bind its network interface here. The tight default stays
+      # in the code, so running the image by hand is unchanged.
+      PI_LLM_PROXY_BIND_HOST: "0.0.0.0"
+      PI_LLM_PROXY_BIND_PORT: "8096"
+      # D-19: keys arrive as FILES and setting both forms is refused. These are
+      # PATHS, not values - the values live in the named volume below and are
+      # never committed anywhere.
+      PI_LLM_PROVIDER_KEY_FILE: /run/secrets/provider_key
+      PI_LLM_PROXY_ADMIN_KEY_FILE: /run/secrets/admin_key
+      PI_LLM_UPSTREAM_BASE: ${PI_LLM_UPSTREAM_BASE:?set PI_LLM_UPSTREAM_BASE to an https:// provider URL}
+      # SIXTH BLOCKER, found only by actually running `compose up` (run 571):
+      # app.ProxyConfig.from_env REQUIRES this and it was never set here, so the
+      # proxy refused to start in the real topology:
+      #   pi-llm-proxy: refusing to start: PI_LLM_UPSTREAM_BASE is not set
+      # Nothing that READ the file could see this: it is a MISSING key, not a wrong
+      # one, and the entrypoint enforcing it had never run under compose. That is
+      # exactly the class the job exists to find.
+      #
+      # `:?` so a forgotten value is compose's refusal, not a half-started stack.
+      # The value must be https:// (app.py enforces it). This is where the proxy
+      # FORWARDS to; D-28's loopback default is the BIND address, a different setting.
+
+    volumes:
+      # A named volume, so no host path and no value is committed (D-16). It
+      # must be populated by the operator before this service can start; an
+      # empty one makes the entrypoint refuse, naming the PATH (D-22).
+      - pi-harness-llmkeys:/run/secrets:ro
+
+    networks:
+      - internal
+      - tasks
+
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    privileged: false
+    labels: {}
+
+networks:
+  # Gateway and both proxies. NOT internal, because the gateway must publish
+  # 8095 to the host LAN.
+  internal:
+    name: pi-harness_internal
+    driver: bridge
+
+  # Task containers. internal: true removes the default route: no internet, no
+  # host, no application network (D-07). Declared here so the network EXISTS
+  # before a task needs it - A-8 is untested precisely because it did not exist.
+  tasks:
+    name: pi-harness_tasks
+    driver: bridge
+    internal: true
+
+volumes:
+  # pi-harness-workspaces was REMOVED on purpose: the workspace is a same-path
+  # host bind now (see the gateway service). Keeping a declared volume that
+  # nothing mounts is the two-sources-of-truth shape this project keeps paying
+  # for.
+  #
+  # pi-harness-proxy-adminkey is SEPARATE FROM pi-harness-llmkeys BY DESIGN.
+  # llmkeys holds provider_key AND admin_key for the LLM proxy; mounting it into
+  # the gateway would hand the gateway the REAL PROVIDER KEY, which H3 forbids.
+  # The gateway needs only the admin key, to register per-task tokens.
+  pi-harness-proxy-adminkey:
+    name: pi-harness-proxy-adminkey
+  pi-harness-repos:
+    name: pi-harness-repos
+  # Blocker 4: store.TaskStore creates tasks.db here, and read_only: true means an
+  # unmounted path is not writable. The image pre-creates the directory 1000:1000
+  # so copy-up gives this volume the right ownership on first mount.
+  pi-harness-db:
+    name: pi-harness-db
+  # The directory holding the proxy s socket. Docker owns its creation, so it is
+  # root-owned until copy-up from the image (D-29). The proxy image ships
+  # /run/pi-harness owned 1000:1000 for exactly this.
+  pi-harness-sockets:
+    name: pi-harness-sockets
+  # Provider and admin keys, as FILES (D-19). Never populated from this repo.
+  pi-harness-llmkeys:
+    name: pi-harness-llmkeys

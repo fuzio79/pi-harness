@@ -1,0 +1,21 @@
+{
+  "_comment": [
+    "Pi defaults for pi-harness task containers. Baked at /opt/pi-config/ and",
+    "copied into the writable agent dir by the entrypoint.",
+    "",
+    "defaultProvider is `pi-proxy`, NOT `opencode-go`. The built-in provider",
+    "cannot be pointed at our LLM proxy, so using it would require the real",
+    "provider key inside an agent container that reads untrusted repo content.",
+    "See DECISIONS D-19 and task/models.json.",
+    "",
+    "defaultThinkingLevel is `off` on purpose: thinking output costs tokens and",
+    "adds variance to a task whose success we score mechanically. Raise it via",
+    "config if task quality demands it, and measure the difference.",
+    "",
+    "PI_MODEL_ONLINE overrides the model at container-create time (see",
+    "gateway/config.py) so a per-mode override does not require an image rebuild."
+  ],
+  "defaultProvider": "pi-proxy",
+  "defaultModel": "deepseek/deepseek-v4.1-flash",
+  "defaultThinkingLevel": "off"
+}

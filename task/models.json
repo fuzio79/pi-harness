@@ -1,0 +1,36 @@
+{
+  "_comment": [
+    "Pi provider config for pi-harness task containers. Baked into the image at",
+    "/opt/pi-config/models.json and copied into the writable agent dir at start",
+    "(the container root FS is read-only, so Pi cannot read a tmpfs-only path).",
+    "",
+    "WHY A CUSTOM PROVIDER AND NOT `opencode-go`: the built-in opencode-go",
+    "provider has no models.json entry and therefore no baseUrl surface we can",
+    "override (verified: LLM/pi-agent-runner/models.json has an `opencode` entry",
+    "with baseUrl but no opencode-go entry at all; its README states built-in",
+    "providers have no config surface). If we used it, Pi would dial opencode.ai",
+    "directly and the task container would need the real provider key -- which",
+    "is exactly what the LLM proxy exists to avoid. See DECISIONS D-19.",
+    "",
+    "apiKey is the documented env-substitution form: the existing `opencode`",
+    "entry in LLM/pi-agent-runner already uses \"$OPENCODE_API_KEY\", so the",
+    "mechanism is proven in this estate. The value injected at runtime is a",
+    "short-lived per-task token, never a provider key."
+  ],
+  "providers": {
+    "pi-proxy": {
+      "baseUrl": "http://pi-llm-proxy:8096/v1",
+      "api": "openai-completions",
+      "apiKey": "$OPENCODE_API_KEY",
+      "compat": {
+        "supportsUsageInStreaming": true
+      },
+      "models": [
+        {
+          "id": "deepseek/deepseek-v4.1-flash",
+          "reasoning": false
+        }
+      ]
+    }
+  }
+}

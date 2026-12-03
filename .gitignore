@@ -1,0 +1,11 @@
+# Byte-compiled Python. The tests run locally before a push, which leaves these
+# behind; committing them adds binary blobs and a second source of truth that
+# goes stale silently.
+__pycache__/
+*.py[cod]
+
+# pytest
+.pytest_cache/
+
+# Go build output
+/proxy/socket-proxy

@@ -1,0 +1,42 @@
+# Export rules for the public snapshot sync (.gitea/workflows/public-sync.yml).
+#
+# .gitignore has NO effect on files that are already tracked. These
+# export-ignore rules are what actually keep internal files out of the curated
+# public snapshot, so anything built with `git archive` cannot leak them by
+# accident.
+#
+# SCOPE DECISION (owner, 2026-11-12): the public repo gets the CODE, not the
+# project's working record. Everything below is either an internal document,
+# internal CI, or a trust anchor for a private namespace.
+
+# -- this instance's CI: useless off-site, and it names internal hosts -------
+.gitea/                          export-ignore
+
+# -- the session record. These are the project's audit trail, not a library a
+#    stranger can use, and they are dense with internal hostnames, LAN IPs and
+#    operator decisions.
+STATUS.md                        export-ignore
+HANDOFF.md                       export-ignore
+FACTS.md                         export-ignore
+DECISIONS.md                     export-ignore
+PLAN.md                          export-ignore
+CONTINUATION_PROMPT.md           export-ignore
+SPEC.md                          export-ignore
+docs/                            export-ignore
+
+# -- internal CI harness: its tests assert against THIS instance's hostnames,
+#    volumes and deployment state, so a stranger cannot run it and it would
+#    only mislead. The image builds do not read it.
+ci/                              export-ignore
+
+# -- trust anchors for a PRIVATE namespace. A grep for a hostname cannot see
+#    inside a PEM, so excluding them here is the only thing that keeps them
+#    out of the snapshot.
+ci/nuc-ca-chain.pem              export-ignore
+gateway/nuc-ca-chain.pem         export-ignore
+
+# -- local scratch, not part of the product
+# NOTE: .gitignore and .gitattributes are NOT export-ignored. A public repo
+# without them has no ignore rules for a contributor's __pycache__ and no export
+# policy for whoever next re-publishes it. They carry no internal information.
+state.jobfs                      export-ignore

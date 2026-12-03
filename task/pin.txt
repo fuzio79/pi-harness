@@ -1,0 +1,59 @@
+# task/pin.txt — build inputs for the task image. Single source of truth.
+# Sourced by the build (and by CI) so a version bump is a one-line diff.
+# Contains NO secrets: only public package coordinates and digests.
+
+# ── Pi: the agent itself ───────────────────────────────────────────────────
+# Expected version. The Dockerfile asserts `pi --version` equals this at build
+# time and fails the build on any mismatch. Never hardcode a version in code
+# (DECISIONS D-17) — it belongs here, so a bump is reviewable in isolation.
+PI_VERSION=1.4.0
+PI_PACKAGE=@earendil-works/pi-coding-agent
+
+# Exact tarball for that version. Using the versioned tarball URL (not the
+# bare package name) is what makes the install reproducible: `npm install -g
+# <name>` resolves `latest` and silently changes what you get (finding F-09).
+PI_TARBALL_URL=https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.4.0.tgz
+
+# Integrity of that tarball.
+#
+# WHAT THIS IS: a hash of the .tgz file. The Dockerfile computes the hash of
+# whatever it downloaded and compares. If a single byte differs — corrupted
+# download, tampered registry, a moved version tag — the build stops instead of
+# installing it. It is a tamper check, not a secret. The value comes from the
+# npm registry's own metadata.
+#
+# VERIFIED — command and output (run against the public registry):
+#   GET https://registry.npmjs.org/@earendil-works/pi-coding-agent/1.4.0
+#     version   : 1.4.0
+#     integrity : sha512-Z41LpZ3yYHSC/UUps6Mr39UMFPwH8elhJBG9DY1P7kuzsE5qSK/6eMj2EHzO5evJRQWLbKSqUMw+4nCNtIyiQg==
+#     shasum1   : 7f5dd2a4f7fa46ed252465ac4d341831896b1fc2
+#     tarball   : https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.4.0.tgz
+#
+# STORED WITHOUT the "sha512-" prefix: the Dockerfile compares against
+# `sha512sum` output, which is the bare base64 digest. The `sha512-` prefix is
+# npm's own notation; keeping it here would guarantee a mismatch.
+PI_TARBALL_SHA512=Z41LpZ3yYHSC/UUps6Mr39UMFPwH8elhJBG9DY1P7kuzsE5qSK/6eMj2EHzO5evJRQWLbKSqUMw+4nCNtIyiQg==
+
+# ── Base image ─────────────────────────────────────────────────────────────
+# Tag form is used for local builds. CI can require the digest form and fail the
+# pin check if it is absent (not enforced in milestone 1 — see D-23).
+# Same base as the existing sandbox image, which keeps Pi's behaviour comparable.
+# THIS FILE IS THE SOURCE OF TRUTH, NOT task/Dockerfile's ARG default. CI passes
+# ${NODE_BASE} as a --build-arg, which OVERRIDES the Dockerfile default, so
+# editing only the Dockerfile changes nothing in CI. Run 556 proved that: the
+# Dockerfile said 26.9.0 and the build still pulled 24-bookworm-slim, because
+# this line said 24 and CI believed this line.
+#
+# Pinned 2026-11-05 (D-31), amd64 child, exact patch tag. The exact patch is used
+# rather than the 26-bookworm-slim alias because they are DIFFERENT images:
+#   26-bookworm-slim     index sha256:add5c17c...
+#   26.9.0-bookworm-slim index sha256:582460f6...
+#   index : sha256:582460f614631b59b824ac6020533b9bf339c7fdf3a6d7db31abb6b4065f0212
+#
+# builds or runs it, and a spare digest in a build input invites a reach for
+# it. Every build and run passes --platform linux/amd64.
+NODE_BASE=node:26.9.0-bookworm-slim@sha256:1778ed6290208f56fdb5203b01d7975d0a16cc1549d806c2e44cb99bc96aa377
+# No longer FILL_ME_IN and no longer disagreeing with NODE_BASE - a second field
+# that says something different from the first is how the 24/26 split survived
+# review.
+NODE_BASE_DIGEST=sha256:1778ed6290208f56fdb5203b01d7975d0a16cc1549d806c2e44cb99bc96aa377

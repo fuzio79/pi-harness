@@ -1,0 +1,15 @@
+# Build-context exclusions.
+#
+# WHY THIS FILE EXISTS: gateway/Dockerfile does `COPY . /tmp/buildctx` to test
+# whether a private CA chain is present (it is export-ignored, so the public
+# snapshot does not carry it). Without this file that COPY would carry the
+# whole directory - including __pycache__ and .pyc blobs left by a local test run
+# - into a throwaway build layer. Nothing here is needed to build an image.
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.git/
+.gitignore
+.gitattributes
+*.md
+tests/
